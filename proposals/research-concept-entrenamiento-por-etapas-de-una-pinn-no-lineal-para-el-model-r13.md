@@ -1,0 +1,267 @@
+<!-- proposal-workspace:artifact:v1 -->
+# Entrenamiento por etapas de una PINN no lineal para el modelado directo de celdas solares de película delgada con el sistema acoplado de Poisson y deriva-difusión
+
+## 1. Alcance y premisas
+
+Esta revisión trata únicamente el problema directo de una celda solar de película delgada con el sistema acoplado de Poisson y deriva-difusión sobre el conjunto $\partial\text{PV}$; el problema inverso queda fuera. Se asumen como premisas los resultados propios del autor, obtenidos con una sola semilla sobre 400 dispositivos (320 de entrenamiento) y tomados tal cual de `handoff/resultados-TDG`: (i) los términos de la pérdida difieren en unos 21 órdenes de magnitud en su escala $\sigma^2$ (Sección 4), de modo que un solo término domina el gradiente al inicio; (ii) el piso de discretización de $\partial\text{PV}$ es mucho menor que esa escala en todas las componentes, por lo que el límite del entrenamiento es el desbalance entre términos y no el error de la referencia; (iii) con pesos fijos y simples, solo una variante aprendió (entre 2.85 % y 9.59 % de error de PCE de validación según los pesos) y el resto colapsó a 19.18 % o divergió; (iv) L-BFGS aplicado a esa pérdida sin normalizar divergió, y se asume que por mal condicionamiento desde el inicio. Por eso los pesos $\lambda$ no pueden ser constantes elegidos a mano: se optimizan, y el método de segundo orden forma parte de la receta.
+
+Las corridas de la revisión anterior en Kaggle (E1, E2, E4 y E5; arquitecturas A y B; 5 semillas; resultados en `implementations/pinn-solar-staged/Staged-PINN-Solar/Results`) añaden cuatro premisas medidas: (v) con solo L-BFGS desde el arranque en equilibrio y $\lambda_i = 1$, la pérdida de la primera etapa bajó de 0.142 a 0.137 en 500 iteraciones y el error de PCE quedó entre 72 % y 80 % con cualquier normalización; (vi) el residuo relativo por nodo de la Sección 4 no eliminó por sí solo la dominancia: un único término siguió tomando entre 0.89 y 0.94 de la norma del gradiente al inicio; (vii) la actualización de $\lambda$ por estadísticas de gradiente durante el entrenamiento llevó los pesos hasta $10^{23}$ y el error de PCE a entre 93 % y 100 %; (viii) la búsqueda bayesiana de $\lambda$ dio el menor error medido (65.5 %), pero cada ensayo costó cerca de una hora de GPU y el objetivo fue casi insensible a $\lambda$, porque el entrenamiento interno no salía del arranque. Esta revisión cambia, por eso, cómo se entrena y no qué se resuelve: un pre-entrenamiento con datos, un término de datos en la pérdida, pesos elegidos antes de entrenar y fijos durante todo el entrenamiento, y Adam antes de L-BFGS.
+
+El entrenamiento final de r08 (5 semillas, 24 etapas, sin divergencias) añade dos premisas medidas sobre los 409 dispositivos de prueba. (ix) Las medianas del error de PCE quedaron entre 3.42 % y 4.21 %, iguales a las de r05 dentro de la variación entre semillas, pero el error no se reparte entre los dispositivos: en E1A queda entre 2.1 % y 2.9 %, y dentro de E1B crece con el espesor de la capa $n$ (correlación de Spearman $+0.85$), de 3 % con $L_n < 1\,\mu\text{m}$ a 83 % con $L_n > 2.5\,\mu\text{m}$. (x) El 97 % de los dispositivos con error mayor que 20 % tiene al menos una etapa con $|J(V_j;\theta) - J^{\partial\text{PV}}(V_j)| > 0.2\,J_{\text{sc}}^{\partial\text{PV}}$, y esas etapas se concentran en $V \le 0.1$ V y entre 0.95 V y 1.05 V; una sola etapa que cruza cero corta el barrido y lleva la PCE estimada a casi cero. Los potenciales de esos dispositivos no se ven peores que los de los demás, de modo que el error no está en la escala de los campos sino en cómo la Ec. 20 lo amplifica (Sección 4).
+
+Esta revisión extiende el dominio de un material a cuatro y añade dos premisas medidas sobre simulaciones nuevas de $\partial\text{PV}$. (xi) En un barrido de cribado de 900 dispositivos sobre seis materiales de la biblioteca de $\partial\text{PV}$ (`dpv-dataset/salidas/crudo/barrido150`), el $\kappa$ de la Ec. 22 a $V = 0$ quedó ordenado por el cociente $L_n / L_{\text{dif}}$ entre el espesor de la capa $n$ y la longitud de difusión de los minoritarios de esa capa, $L_{\text{dif}} = \sqrt{\mu_p V_{\text{th}} \tau}$ (correlación de Spearman 0.90). Todos los dispositivos del 10 % de mayor PCE tenían $L_n / L_{\text{dif}} \le 0.54$ y $\kappa \le 0.13$. La perovskita y el GaAs, con medianas de $\kappa$ de 5.1 y 1.3, quedaron fuera. (xii) Con esa regla se generó la base B (`dpv-dataset/base_b`). InP, CdTe y Si mantienen fijo el $E_g$ de cada material. El material genérico E1, que no representa un compuesto concreto, recorre $E_g \in [1.3, 1.7]$ eV. Todos se muestrearon por Sobol uniforme con $L_n / L_{\text{dif}} \le 0.5$ y se filtraron por $\kappa \le 0.15$ a $V = 0$, sin filtro de eficiencia. La partición balanceada tiene 2024 dispositivos: E1 700, InP 557, CdTe 500 y Si 267. Todos comparten la malla de voltaje de paso 0.05 V. El Si tiene $V_{oc} \approx 0.62$ V y entre 12 y 16 etapas; los otros tres materiales tienen entre 0.95 V y 1.09 V y entre 16 y 29 etapas. Se asume que la receta de esta revisión, entrenada desde una inicialización aleatoria y sin las redes de revisiones anteriores, alcanza un error comparable al de r09; el control desde cero de r09 con una semilla, en curso, pone a prueba esa premisa.
+
+Esta revisión añade cuatro premisas medidas con la red M. (xiii) El entrenamiento con Adam de la red M sobre la base B completa (semillas 0 a 2) dejó medianas del error de PCE de prueba entre 1.4 % y 3.2 %, pero los residuos relativos de continuidad de $n$ y de $p$ quedaron entre 0.6 y 0.7 y el término de datos subió unas 3.6 veces durante la fase con física. Los dispositivos de los orígenes E1A y E1B, heredados de revisiones anteriores, no siguen el muestreo de la base B y cubren otra región de parámetros, de modo que la comparación con la red A sobre E1 mezclaba dos poblaciones. Por eso la base de la red M queda restringida a los 1731 dispositivos generados por el muestreo de la base B (origen dpvB2): 1384 de entrenamiento, 175 de validación y 172 de prueba.
+
+(xiv) Sobre esa base, desde la red pre-entrenada con datos, dos diagnósticos de 500 pasos de Adam por etapa probaron si el estancamiento venía del peso relativo de los términos. En el primero, los pesos se actualizaron cada 100 pasos con la regla de cociente de gradientes de wang2020 que r12 usaba para fijar el centro del estudio bayesiano, reescalada a $\lambda_{\text{data}} = 1$ y suavizada con una media móvil exponencial de factor 0.1. En el segundo, los pesos quedaron en ese centro y cada paso proyectó los gradientes en conflicto con PCGrad. En los dos, los residuos relativos de continuidad de $n$ y de $p$ quedaron entre 0.44 y 0.58 en todas las etapas, y el término de datos subió entre 4 y 10 veces en la mayoría de ellas. El error de validación de la corriente no mejoró de forma sistemática: en la etapa 4 bajó de $4.7 \times 10^{-3}$ a $9.2 \times 10^{-4}$ con los pesos adaptativos y a $1.2 \times 10^{-3}$ con PCGrad, pero en la etapa 12 subió de $2.6 \times 10^{-3}$ a $3.3 \times 10^{-2}$ con los pesos adaptativos. PCGrad encontró entre 20 y 30 de los 42 pares de términos en conflicto en cada paso. En el centro, los pesos de $n$ y de $p$ fueron 0.042 y 0.033, los menores del conjunto: con esa regla, un peso pequeño indica que el gradiente del término ya es el mayor, no que el término esté desatendido.
+
+(xv) La causa no es el peso sino el condicionamiento de la continuidad puntual escrita en las variables $(\phi_n, \phi_p)$. Por las Ecs. 6 y 7, un error $\eta(\hat{x})$ de $\phi_n$ cambia $\mathcal{R}_n$ en $\delta^2 \tilde{\mu}_n \bigl(\partial_{\hat{x}}\tilde{n}\,\partial_{\hat{x}}\eta + \tilde{n}\,\partial_{\hat{x}}^2 \eta\bigr)$, que para un error de amplitud $a$ y número de onda $k$ es del orden de $\delta^2 \tilde{\mu}_n \tilde{n}\, a k^2$ y, donde $n$ es mayoritario, supera en varios órdenes a $\tilde{G}_{\text{LDS}}$ y a $\tilde{R}_{\text{total}}$. Sobre los perfiles de $\partial\text{PV}$ perturbados con un error de campo cuadrático medio de $10^{-8}$, el residuo relativo puntual de r12 ya vale 0.47: satura en la fracción de nodos mayoritarios, cerca de la mitad, para todo error de campo de ese tamaño o mayor, y el pre-entrenamiento deja errores del orden de $10^{-5}$. Se midió que no lo corrigen un piso mayor en el divisor, una escala $\sigma^2$ global, una forma débil con funciones sombrero sobre subintervalos, cortes restringidos a la zona minoritaria, la supervisión de $\tilde{J}_n(\hat{x})$ con datos ni la supervisión con datos de las derivadas de los potenciales. La única expresión bien condicionada de la r12 es la integral de la Ec. 20, que no contiene derivadas.
+
+(xvi) En los dispositivos de la base, las velocidades de recombinación de los contactos minoritarios son nulas, $\tilde{S}_{n,1} = \tilde{S}_{p,0} = 0$, y en los mayoritarios la corriente que el contacto puede extraer supera a la fotogenerada entre $6 \times 10^{4}$ y $5 \times 10^{7}$ veces. $\delta$ va de $8 \times 10^{-5}$ a $3 \times 10^{-4}$, las corrientes adimensionales de la Ec. 6 son del orden de $10^{-8}$ y la pendiente cuadrática media de $\phi_n$ y $\phi_p$ sobre los perfiles de entrenamiento es $s_K = 58.1$. Esta revisión cambia, por eso, las incógnitas de la red y la forma en que el sistema entra en la pérdida, y no el problema que se resuelve: las Ecs. 4 a 9 y 20 siguen siendo el modelo físico. La conclusión de la premisa (iv) sobre los pesos deja de valer en el sistema escalado: allí los términos tienen la misma magnitud y los pesos dejan de optimizarse (Sección 5).
+
+## 2. Escalamiento de Debye y normalización de entradas y salidas
+
+Sea $x \in [0, L_{\text{total}}]$ la coordenada espacial física a $T = 300\text{ K}$. Las escalas características, la coordenada normalizada por dispositivo y la construcción de las tres salidas $(\phi, \phi_n, \phi_p)$ son las de la revisión r10 del trabajo anterior, sin cambios (la normalización de $\partial\text{PV}$, verificada por el autor, es solo la elección matemática con que se adimensionalizan las ecuaciones):
+
+$$
+\begin{aligned}
+V_{\text{th}} &= \frac{k_B T}{q}, & L_D &= \sqrt{\frac{\varepsilon_0 k_B T}{q^2 C_0}}, & t_0 &= \frac{\varepsilon_0}{q C_0 \mu_0}, \\
+v_0 &= \frac{L_D}{t_0}, & G_0 &= \frac{C_0}{t_0} = \frac{C_0 \mu_0 k_B T}{q L_D^2}, & J_0 &= \frac{q C_0 L_D}{t_0} = \frac{k_B T C_0 \mu_0}{L_D}.
+\end{aligned}
+\tag{1}
+$$
+
+$$
+\hat{x} = \frac{x}{L_{\text{total}}} = \delta\,\tilde{x}_D \in [0, 1], \qquad \delta = \frac{L_D}{L_{\text{total}}}, \qquad \frac{\partial}{\partial \tilde{x}_D} = \delta\,\frac{\partial}{\partial \hat{x}}, \qquad \frac{\partial^2}{\partial \tilde{x}_D^2} = \delta^2\,\frac{\partial^2}{\partial \hat{x}^2}.
+\tag{2}
+$$
+
+$$
+\begin{aligned}
+\hat{\xi}_j &= \frac{g_j(\xi_j) - g_j^{\min}}{g_j^{\max} - g_j^{\min}} \in [0, 1], \\
+\phi(\hat{x}, \hat{\boldsymbol{\xi}}) &= \phi_{\text{eq}}(0) + \bigl(\phi_{\text{eq}}(1) + \tilde{V} - \phi_{\text{eq}}(0)\bigr)\,\hat{x} + 4\,\hat{x}(1 - \hat{x})\,D_{\phi}\,\hat{u}_{\phi}(\hat{x}, \hat{\boldsymbol{\xi}}; \theta), \\
+Y_k(\hat{x}, \hat{\boldsymbol{\xi}}) &= Y_k^{\min} + \bigl(Y_k^{\max} - Y_k^{\min}\bigr)\,\hat{u}_k(\hat{x}, \hat{\boldsymbol{\xi}}; \theta), \qquad k \in \{\phi_n, \phi_p\}.
+\end{aligned}
+\tag{3}
+$$
+
+La red multimaterial M recibe once parámetros por dispositivo, con un mismo tiempo de vida $\tau = \tau_n = \tau_p$: cuatro de diseño, que son los dopajes y los espesores de las dos capas, y siete de material. Cada uno pasa por la transformación $g_j$ de la Ec. 25 antes del min-max de la Ec. 3: logaritmo para las magnitudes que recorren órdenes de magnitud e identidad para las demás. La afinidad $\chi$, el coeficiente radiativo $B_r$ y el coeficiente de absorción $A$ de $\alpha = A\sqrt{E - E_g}$ también cambian entre materiales, pero son fijos dentro de cada uno y la red no tiene que estimarlos. $\chi$ y $B_r$ entran en las Ecs. 4 y 8 como coeficientes conocidos del dispositivo (Sección 3). $A$ llega a la pérdida dentro de la generación $\tilde{G}_{\text{LDS}}$, que es dato de $\partial\text{PV}$ nodo a nodo, adimensionalizada con la escala global $G_0$ de la Ec. 1, y entra en los residuos de las Ecs. 7 y en la corriente de la Ec. 20 sin pasar por la red.
+
+$$
+\begin{aligned}
+\boldsymbol{\xi} &= \bigl(N_d,\, N_a,\, L_n,\, L_p,\, E_g,\, N_c,\, N_v,\, \varepsilon_r,\, \mu_n,\, \mu_p,\, \tau\bigr), \\
+g_j(\xi_j) &= \begin{cases} \log_{10} \xi_j, & \xi_j \in \{N_d, N_a, N_c, N_v, \mu_n, \mu_p, \tau\}, \\ \xi_j, & \xi_j \in \{L_n, L_p, E_g, \varepsilon_r\}, \end{cases} \qquad g_j^{\min} = \min_{i \in \mathcal{D}_{\text{tr}}} g_j\bigl(\xi_j^{(i)}\bigr), \quad g_j^{\max} = \max_{i \in \mathcal{D}_{\text{tr}}} g_j\bigl(\xi_j^{(i)}\bigr).
+\end{aligned}
+\tag{25}
+$$
+
+La entrada de la red es $(\hat{x}, \hat{\boldsymbol{\xi}}) \in [0,1]^{12}$, de modo que ninguna entrada pesa más que otra por su escala. Los extremos $g_j^{\min}$ y $g_j^{\max}$ se miden solo sobre los dispositivos de entrenamiento. Un dispositivo de validación o de prueba fuera de ese rango produce $\hat{\xi}_j \notin [0,1]$, y el protocolo lo reporta en lugar de recortarlo. El material no entra como etiqueta categórica. Basta que los once parámetros identifiquen el dispositivo, y en la base B lo hacen: InP y Si difieren de los demás en $(N_c, N_v, \varepsilon_r)$, y CdTe y E1, que comparten esos tres, difieren en el cociente de movilidades, $\mu_n = \mu_p$ en E1 y $\mu_n = 8\,\mu_p$ en CdTe. Ningún par de materiales comparte un mismo $\boldsymbol{\xi}$, y E1 varía $E_g$ de forma continua, de modo que la red interpola dentro del dominio. Las velocidades de recombinación superficial $S$ y el nivel de trampa $E_t$ son iguales en toda la base y no entran.
+
+La red de esta revisión tiene dos salidas más, las corrientes de portador escaladas $\hat{\jmath}_n$ y $\hat{\jmath}_p$. Su escala es la corriente fotogenerada del dispositivo, $J_{\text{gen}}$, que depende solo de la generación, dato de $\partial\text{PV}$, y no de la red. Con esa escala las dos salidas son del orden de la unidad: en la base, $(\tilde{J}_n + \tilde{J}_p) / J_{\text{gen}}$ va de 0.87 a 4.6, mientras que las corrientes adimensionales de la Ec. 6 son del orden de $10^{-8}$. Su construcción impone por la forma las condiciones de los contactos minoritarios, que en la base son bloqueantes (premisa (xvi)):
+
+$$
+\bar{G} = \int_0^1 \tilde{G}_{\text{LDS}}(\hat{x})\,d\hat{x}, \qquad J_{\text{gen}} = \frac{\bar{G}}{\delta}, \qquad \tilde{J}_n = J_{\text{gen}}\,\hat{\jmath}_n, \qquad \tilde{J}_p = J_{\text{gen}}\,\hat{\jmath}_p, \qquad \hat{\jmath}_n = (1 - \hat{x})\,\hat{u}_{jn}(\hat{x}, \hat{\boldsymbol{\xi}}; \theta), \qquad \hat{\jmath}_p = \hat{x}\,\hat{u}_{jp}(\hat{x}, \hat{\boldsymbol{\xi}}; \theta).
+\tag{28}
+$$
+
+$\hat{u}_{jn}$ y $\hat{u}_{jp}$ son salidas lineales de la red, sin función de activación, porque las corrientes cambian de signo a lo largo del barrido de voltaje. La construcción da $\tilde{J}_n(1) = 0$ y $\tilde{J}_p(0) = 0$, que son las Ecs. 9 de los contactos minoritarios con $\tilde{S}_{n,1} = \tilde{S}_{p,0} = 0$. Si un dispositivo tuviera una de esas dos velocidades distinta de cero, la construcción no valdría y ese contacto tendría que volver a la pérdida.
+
+## 3. Formulación acoplada y condiciones de contorno
+
+Las concentraciones adimensionales siguen la estadística de Boltzmann en términos de $(\phi, \phi_n, \phi_p)$, y las ecuaciones estacionarias se escriben en primer orden para no multiplicar densidades que varían 15 órdenes de magnitud. Los parámetros de material y los términos de generación óptica $\tilde{G}_{\text{LDS}}$ son los de $\partial\text{PV}$ usados en r10, y $\tilde{n}_i^2 = \tilde{N}_c\tilde{N}_v\exp(-\tilde{E}_g)$:
+
+$$
+\tilde{n}(\hat{x}) = \tilde{N}_c(\hat{x})\exp\bigl(\phi(\hat{x}) + \phi_n(\hat{x}) + \tilde{\chi}(\hat{x})\bigr), \qquad \tilde{p}(\hat{x}) = \tilde{N}_v(\hat{x})\exp\bigl(-\phi(\hat{x}) - \phi_p(\hat{x}) - \tilde{\chi}(\hat{x}) - \tilde{E}_g(\hat{x})\bigr),
+\tag{4}
+$$
+
+$$
+\mathcal{R}_{\text{Poisson}}(\hat{x}) = \delta^2\,\frac{\partial}{\partial \hat{x}}\left(\varepsilon_r(\hat{x})\,\frac{\partial \phi}{\partial \hat{x}}\right) - \bigl(\tilde{n}(\hat{x}) - \tilde{p}(\hat{x}) - \tilde{N}_{\text{dop}}(\hat{x})\bigr) = 0.
+\tag{5}
+$$
+
+$$
+\tilde{J}_n(\hat{x}) = \delta\,\tilde{\mu}_n(\hat{x})\,\tilde{n}(\hat{x})\,\frac{\partial \phi_n}{\partial \hat{x}}, \qquad \tilde{J}_p(\hat{x}) = \delta\,\tilde{\mu}_p(\hat{x})\,\tilde{p}(\hat{x})\,\frac{\partial \phi_p}{\partial \hat{x}}.
+\tag{6}
+$$
+
+$$
+\begin{aligned}
+\mathcal{R}_n(\hat{x}) &= \delta\,\frac{\partial \tilde{J}_n}{\partial \hat{x}} + \bigl(\tilde{G}_{\text{LDS}}(\hat{x}) - \tilde{R}_{\text{total}}(\hat{x})\bigr) = 0, \\
+\mathcal{R}_p(\hat{x}) &= \delta\,\frac{\partial \tilde{J}_p}{\partial \hat{x}} - \bigl(\tilde{G}_{\text{LDS}}(\hat{x}) - \tilde{R}_{\text{total}}(\hat{x})\bigr) = 0, \\
+\mathcal{R}_J(\hat{x}) &= \mathcal{R}_n(\hat{x}) + \mathcal{R}_p(\hat{x}) = \delta\,\frac{\partial}{\partial \hat{x}}\bigl(\tilde{J}_n(\hat{x}) + \tilde{J}_p(\hat{x})\bigr) = 0.
+\end{aligned}
+\tag{7}
+$$
+
+$$
+\tilde{R}_{\text{total}}(\hat{x}) = \bigl(\tilde{n}\tilde{p} - \tilde{n}_i^2\bigr)\left[\tilde{B}_r + \frac{1}{\tilde{\tau}_p\bigl(\tilde{n} + \tilde{n}_i e^{\tilde{E}_t}\bigr) + \tilde{\tau}_n\bigl(\tilde{p} + \tilde{n}_i e^{-\tilde{E}_t}\bigr)}\right].
+\tag{8}
+$$
+
+Las condiciones de contacto de tipo Robin para $\phi_n$ y $\phi_p$ son (la condición de Dirichlet de $\phi$ se cumple por construcción en la Ec. 3 y no aparece en la pérdida; $\tilde{n}_{\text{eq}}, \tilde{p}_{\text{eq}}$ son las densidades de equilibrio por la Ec. 4 con $\phi_n = \phi_p = 0$):
+
+$$
+\begin{aligned}
+\mathcal{B}_{n,0} &= \tilde{J}_n(0) - \tilde{S}_{n,0}\bigl(\tilde{n}(0) - \tilde{n}_{\text{eq}}(0)\bigr) = 0, & \mathcal{B}_{p,0} &= \tilde{J}_p(0) + \tilde{S}_{p,0}\bigl(\tilde{p}(0) - \tilde{p}_{\text{eq}}(0)\bigr) = 0, \\
+\mathcal{B}_{n,1} &= \tilde{J}_n(1) + \tilde{S}_{n,1}\bigl(\tilde{n}(1) - \tilde{n}_{\text{eq}}(1)\bigr) = 0, & \mathcal{B}_{p,1} &= \tilde{J}_p(1) - \tilde{S}_{p,1}\bigl(\tilde{p}(1) - \tilde{p}_{\text{eq}}(1)\bigr) = 0.
+\end{aligned}
+\tag{9}
+$$
+
+La corriente terminal se evalúa por la identidad que resulta de integrar la Ec. 7 sobre $[0,1]$. Como $\tilde{J}_n + \tilde{J}_p$ es constante ($\mathcal{R}_J = 0$), la corriente total es $\tilde{J}_n(0) + \tilde{J}_p(0)$; la primera línea de la Ec. 7 integrada da $\delta\bigl(\tilde{J}_n(1) - \tilde{J}_n(0)\bigr) = -\int_0^1 \bigl(\tilde{G}_{\text{LDS}} - \tilde{R}_{\text{total}}\bigr)\,d\hat{x}$, y la Ec. 9 fija $\tilde{J}_n(1)$ y $\tilde{J}_p(0)$ por los valores de contacto:
+
+$$
+J^{\text{GR}}(V;\theta) = J_0 \left[ \frac{1}{\delta} \int_0^1 \bigl(\tilde{G}_{\text{LDS}}(\hat{x}) - \tilde{R}_{\text{total}}(\hat{x})\bigr)\,d\hat{x} - \tilde{S}_{n,1}\bigl(\tilde{n}(1) - \tilde{n}_{\text{eq}}(1)\bigr) - \tilde{S}_{p,0}\bigl(\tilde{p}(0) - \tilde{p}_{\text{eq}}(0)\bigr) \right].
+\tag{20}
+$$
+
+Para una solución exacta de las Ecs. 5 a 9, la Ec. 20 coincide con $J_0\bigl(\tilde{J}_n + \tilde{J}_p\bigr)$ en cualquier punto; para una red que no las cumple exactamente, las dos difieren en la integral del residuo de continuidad. La diferencia está en el condicionamiento. La Ec. 20 no contiene derivadas, y por la Ec. 4 se tiene $\tilde{n}\tilde{p} = \tilde{n}_i^2 \exp(\phi_n - \phi_p)$, de modo que un error $\epsilon$ en $\phi_n - \phi_p$ cambia $\tilde{R}_{\text{total}}$ en un factor relativo de orden $\epsilon$. La media espacial de las corrientes de la Ec. 6, en cambio, multiplica el error de $\partial_{\hat{x}}\phi_n$ por $\tilde{n}$, que del lado donador es del orden de $\tilde{N}_{\text{dop}}$ mientras la derivada exacta es casi nula. La Ec. 20 también se degrada cerca de $V_{oc}$, donde $\int \tilde{R}_{\text{total}}$ se acerca a $\int \tilde{G}_{\text{LDS}}$ y la diferencia de dos cantidades parecidas vuelve a amplificar el error relativo. Sobre los potenciales de $\partial\text{PV}$, la Ec. 20 reproduce la corriente almacenada con un error mediano de $3.4 \times 10^{-3}\,J_{\text{sc}}$, el piso de discretización de la malla. Sobre las redes finales de r05, evaluadas en los 409 dispositivos de prueba, el error relativo de PCE pasa de una mediana de 100 % con la media de la Ec. 6 a medianas de 4.70 %, 4.33 %, 5.95 %, 3.32 % y 3.55 % con la Ec. 20 en las semillas 0 a 4, con entre el 67 % y el 72 % de los dispositivos por debajo del 10 %. En esta revisión la corriente terminal de la red es la de la Ec. 31, que coincide con la Ec. 20 cuando los contactos minoritarios son bloqueantes.
+
+En la red M las Ecs. 4 a 9 y 20 conservan su forma, pero sus coeficientes son los del dispositivo $i$. Son $\tilde{N}_c^{(i)}$, $\tilde{N}_v^{(i)}$, $\tilde{E}_g^{(i)}$, $\tilde{\chi}^{(i)}$, $\varepsilon_r^{(i)}$, $\tilde{\mu}_n^{(i)}$, $\tilde{\mu}_p^{(i)}$, $\tilde{\tau}^{(i)}$ y $\tilde{B}_r^{(i)}$, más el dopaje $\tilde{N}_{\text{dop}}^{(i)}(\hat{x})$ y el factor $\delta^{(i)} = L_D / L_{\text{total}}^{(i)}$ que ya dependían de él. Cada celda es una homounión, así que esos coeficientes son constantes en $\hat{x}$ dentro de cada dispositivo. Las escalas de la Ec. 1 se fijan una sola vez para toda la base ($C_0 = 10^{19}\ \text{cm}^{-3}$, $\mu_0 = 1\ \text{cm}^2/(\text{V s})$), de modo que la diferencia entre materiales queda en los coeficientes adimensionales y no en las escalas. Una escala distinta por material haría que una misma salida de la red significara un potencial físico distinto según el dispositivo. La coordenada física se lleva a $\hat{x} = x / L_{\text{total}}^{(i)}$ desde el centímetro, con independencia de la unidad en que $\partial\text{PV}$ guardó cada archivo.
+
+Con las salidas de la Ec. 28, la Ec. 6 deja de definir la corriente y pasa a ser una ecuación que la red tiene que cumplir: el sistema queda en forma mixta, con $(\phi, \phi_n, \phi_p, \hat{\jmath}_n, \hat{\jmath}_p)$ como incógnitas y solo derivadas primeras de $\phi_n$, $\phi_p$ y de las corrientes. Cada ecuación se divide por una escala propia del dispositivo, que no depende de la red, y el sistema que entra en la pérdida es
+
+$$
+\begin{aligned}
+\mathcal{R}_{P} &= \frac{1}{N^{*}}\left[\delta^2\,\frac{\partial}{\partial \hat{x}}\left(\varepsilon_r\,\frac{\partial \phi}{\partial \hat{x}}\right) - \bigl(\tilde{n} - \tilde{p} - \tilde{N}_{\text{dop}}\bigr)\right], & N^{*} &= \max_{\hat{x}} \bigl|\tilde{N}_{\text{dop}}(\hat{x})\bigr|, \\
+\mathcal{R}_{Cn} &= \frac{\partial \hat{\jmath}_n}{\partial \hat{x}} - \frac{\tilde{R}_{\text{total}} - \tilde{G}_{\text{LDS}}}{\bar{G}}, & \mathcal{R}_{Cp} &= \frac{\partial \hat{\jmath}_p}{\partial \hat{x}} + \frac{\tilde{R}_{\text{total}} - \tilde{G}_{\text{LDS}}}{\bar{G}}, \\
+\mathcal{R}_{Kn} &= \frac{1}{s_K}\left[\frac{\partial \phi_n}{\partial \hat{x}} - \frac{\bar{G}\,\hat{\jmath}_n}{\delta^2\,\tilde{\mu}_n\,\tilde{n}}\right], & \mathcal{R}_{Kp} &= \frac{1}{s_K}\left[\frac{\partial \phi_p}{\partial \hat{x}} - \frac{\bar{G}\,\hat{\jmath}_p}{\delta^2\,\tilde{\mu}_p\,\tilde{p}}\right].
+\end{aligned}
+\tag{29}
+$$
+
+$\mathcal{R}_P$ es la Ec. 5 dividida por el mayor dopaje del dispositivo. $\mathcal{R}_{Cn}$ y $\mathcal{R}_{Cp}$ son las dos primeras líneas de la Ec. 7 divididas por $\bar{G}$, porque $\delta\,\partial_{\hat{x}}\tilde{J}_n = \delta J_{\text{gen}}\,\partial_{\hat{x}}\hat{\jmath}_n = \bar{G}\,\partial_{\hat{x}}\hat{\jmath}_n$; su suma es $\partial_{\hat{x}}(\hat{\jmath}_n + \hat{\jmath}_p)$, la tercera línea de la Ec. 7. $\mathcal{R}_{Kn}$ y $\mathcal{R}_{Kp}$ son la Ec. 6 despejada para la derivada del potencial, $\partial_{\hat{x}}\phi_n = \tilde{J}_n / (\delta\,\tilde{\mu}_n\,\tilde{n}) = \bar{G}\,\hat{\jmath}_n / (\delta^2\,\tilde{\mu}_n\,\tilde{n})$, divididas por la pendiente típica $s_K$ de la premisa (xvi). En esta forma un error de $\phi_n$ entra en $\mathcal{R}_{Kn}$ por su derivada primera y no multiplicado por $\tilde{n}$, que es el factor que saturaba la continuidad de la premisa (xv).
+
+Las condiciones de los contactos mayoritarios se escriben en forma logarítmica. Como $\phi(0) = \phi_{\text{eq}}(0)$ y $\phi(1) = \phi_{\text{eq}}(1) + \tilde{V}$ por la Ec. 3, la Ec. 4 da $\tilde{n}(0) = \tilde{n}_{\text{eq}}(0)\,e^{\phi_n(0)}$ y $\tilde{p}(1) = \tilde{p}_{\text{eq}}(1)\,e^{-\tilde{V} - \phi_p(1)}$, y $\mathcal{B}_{n,0} = 0$ y $\mathcal{B}_{p,1} = 0$ de la Ec. 9 equivalen a
+
+$$
+\mathcal{R}_{Bn} = \phi_n(0) - \ln\!\left(1 + \frac{\hat{\jmath}_n(0)}{\beta_{n,0}}\right), \qquad \mathcal{R}_{Bp} = -\bigl(\tilde{V} + \phi_p(1)\bigr) - \ln\!\left(1 + \frac{\hat{\jmath}_p(1)}{\beta_{p,1}}\right), \qquad \beta_{n,0} = \frac{\tilde{S}_{n,0}\,\tilde{n}_{\text{eq}}(0)}{J_{\text{gen}}}, \qquad \beta_{p,1} = \frac{\tilde{S}_{p,1}\,\tilde{p}_{\text{eq}}(1)}{J_{\text{gen}}}.
+\tag{30}
+$$
+
+$\beta_{n,0}$ y $\beta_{p,1}$ son los cocientes de la premisa (xvi), entre $6 \times 10^{4}$ y $5 \times 10^{7}$. En la forma de la Ec. 9, un error de $\phi_n(0)$ entra multiplicado por $\beta_{n,0}$; en la Ec. 30 entra en unidades térmicas, y como $\hat{\jmath}$ es del orden de la unidad el argumento del logaritmo queda cerca de 1, de modo que los contactos mayoritarios son prácticamente de Dirichlet. Los minoritarios los cumple la construcción de la Ec. 28.
+
+La corriente terminal de la red es la corriente total en $\hat{x} = 0$, donde $\hat{\jmath}_p(0) = 0$:
+
+$$
+J(V;\theta) = J_0\,J_{\text{gen}}\,\hat{\jmath}_n(0).
+\tag{31}
+$$
+
+Si $\mathcal{R}_{Cn} = 0$, integrar sobre $[0,1]$ con $\hat{\jmath}_n(1) = 0$ da $\hat{\jmath}_n(0) = \bar{G}^{-1}\int_0^1 \bigl(\tilde{G}_{\text{LDS}} - \tilde{R}_{\text{total}}\bigr)\,d\hat{x}$, y la Ec. 31 coincide con la Ec. 20 con $\tilde{S}_{n,1} = \tilde{S}_{p,0} = 0$. Sobre los perfiles y corrientes de $\partial\text{PV}$ las dos difieren en menos de $4 \times 10^{-3}$, el piso de la cuadratura, y todos los residuos de las Ecs. 29 y 30 se anulan al nivel del piso de la malla: Poisson en $4 \times 10^{-21}$, continuidades en $6 \times 10^{-9}$, relaciones de corriente en $6 \times 10^{-7}$ y contactos en $10^{-28}$. Para una red, la Ec. 20 se sigue evaluando como control sobre los campos, y la diferencia entre las dos mide cuánto falla la continuidad integrada.
+
+## 4. Pérdida con residuos escalados
+
+Sea $\mathcal{I} = \{P, Cn, Cp, Kn, Kp, Bn, Bp\}$ el conjunto de residuos de las Ecs. 29 y 30. La revisión r12 dividía cada residuo, nodo a nodo, por la suma de los valores absolutos de sus sumandos; la premisa (xv) muestra que, con la continuidad escrita en $(\phi_n, \phi_p)$, ese cociente satura cerca de 0.5 cualquiera sea el divisor. En el sistema mixto cada residuo ya está dividido por una escala fija del dispositivo, y la pérdida es la media de sus cuadrados más el término de datos y el de corriente, todos con peso uno:
+
+$$
+\mathcal{L}_i(\theta) = \bigl\langle \mathcal{R}_i^{2} \bigr\rangle_{\mathcal{D}_{\text{tr},j}}, \quad i \in \mathcal{I}, \qquad \mathcal{L}(\theta) = \sum_{i \in \mathcal{I}} \mathcal{L}_i(\theta) + \mathcal{L}_{\text{data}}(\theta) + \mathcal{L}_J(\theta).
+\tag{32}
+$$
+
+Los pesos son uno porque las magnitudes ya son comparables, no por omisión. Sobre los perfiles de $\partial\text{PV}$ perturbados con un error de campo cuadrático medio de $10^{-5}$, el orden que deja el pre-entrenamiento, los términos valen $1.3 \times 10^{-2}$ en Poisson, $8.7 \times 10^{-3}$ en las continuidades, $10^{-2}$ en las relaciones de corriente y $2.8 \times 10^{-2}$ en los contactos: ningún término domina por su escala, que era el problema que los pesos de r12 intentaban corregir.
+
+El término de datos mide la distancia entre las salidas de la red y las de $\partial\text{PV}$ en los dispositivos de entrenamiento, en la etapa de voltaje $V_j$ que se entrena. Los potenciales se dividen por la amplitud de su propia construcción en la Ec. 3, y las corrientes, que ya son del orden de la unidad, se comparan sin dividir. $\partial\text{PV}$ guarda $\tilde{J}_n$ y $\tilde{J}_p$ en los $N-1$ puntos medios $\hat{x}_{m+1/2}$ de la malla, de modo que la parte de corrientes se promedia sobre esos puntos:
+
+$$
+\mathcal{L}_{\text{data}}(\theta) = \left\langle \left(\frac{\phi - \phi^{\partial\text{PV}}}{D_{\phi}}\right)^{2} + \sum_{k \in \{\phi_n, \phi_p\}} \left(\frac{Y_k - Y_k^{\partial\text{PV}}}{Y_k^{\max} - Y_k^{\min}}\right)^{2} \right\rangle_{\mathcal{D}_{\text{tr},j}} + \left\langle \sum_{c \in \{n, p\}} \left(\hat{\jmath}_c(\hat{x}_{m+1/2}) - \frac{\tilde{J}_c^{\partial\text{PV}}(\hat{x}_{m+1/2})}{J_{\text{gen}}}\right)^{2} \right\rangle_{\mathcal{D}_{\text{tr},j}}.
+\tag{18}
+$$
+
+Ningún término de física mide el error de la corriente con el peso con que entra en la PCE. Sea $\tilde{R}_{\theta} = \tilde{R}_{\text{total}}\,(1 + r)$ la recombinación de la red, con $r(\hat{x})$ su error relativo local; si $\tilde{n}\tilde{p} \gg \tilde{n}_i^2$, la Ec. 4 da $r \approx e^{\epsilon} - 1$ con $\epsilon$ el error de $\phi_n - \phi_p$. Despreciando el cambio de los términos de contacto, la Ec. 20 da
+
+$$
+\frac{J(V;\theta) - J(V)}{J(V)} = -\,\kappa\,\langle r \rangle_{R}, \qquad \kappa = \frac{\int_0^1 \tilde{R}_{\text{total}}\,d\hat{x}}{\left| \int_0^1 \bigl(\tilde{G}_{\text{LDS}} - \tilde{R}_{\text{total}}\bigr)\,d\hat{x} \right|}, \qquad \langle r \rangle_{R} = \frac{\int_0^1 \tilde{R}_{\text{total}}\,r\,d\hat{x}}{\int_0^1 \tilde{R}_{\text{total}}\,d\hat{x}}.
+\tag{22}
+$$
+
+$\kappa$ es el número de condición de la identidad G−R: cuánta recombinación se resta de la generación para obtener la corriente. Medido sobre los potenciales de $\partial\text{PV}$, sin la red, su mediana es 0.12 hasta 0.8 V y entre 1.5 y 1.7 a partir de 1.0 V, y a $V = 0$ crece con el espesor de la capa $n$. Sobre las redes finales de r08, la fracción de etapas con error de corriente mayor que $0.2\,J_{\text{sc}}$ es 0.3 % con $\kappa < 0.13$, 4.8 % con $0.13 \le \kappa < 0.47$, 27 % con $0.47 \le \kappa < 1.2$ y 47 % con $\kappa \ge 1.2$ (correlación de Spearman 0.63). Por eso la pérdida conserva el error de la corriente terminal, normalizado por la corriente de cortocircuito, sobre un subconjunto $\mathcal{D}_J \subset \mathcal{D}_{\text{tr},j}$ de dispositivos evaluados en su malla completa, ahora con la corriente de la Ec. 31:
+
+$$
+\mathcal{L}_J(\theta) = \left\langle \left( \frac{J(V_j;\theta) - J^{\partial\text{PV}}(V_j)}{J_{\text{sc}}^{\partial\text{PV}}} \right)^{2} \right\rangle_{\mathcal{D}_J,\,V_j}.
+\tag{23}
+$$
+
+Con la Ec. 31, el gradiente de $\mathcal{L}_J$ llega a la red por $\hat{\jmath}_n(0)$, y la Ec. 29 lo propaga a los campos a través de la continuidad y de la relación de corriente. $\mathcal{L}_J$ no introduce información nueva, porque $J^{\partial\text{PV}}$ es función de los mismos perfiles que usa la Ec. 18; solo alinea la distancia con la de la PCE. Un solo escalar por dispositivo y etapa no fija la forma de los campos, y por eso se conservan los términos de física y de datos y el error de campo en prueba se reporta junto con la PCE.
+
+## 5. Pesos de la pérdida y muestreo de nodos
+
+Esta revisión no optimiza los pesos de la Ec. 32: todos valen uno y quedan fijos en todas las fases. Las alternativas se midieron y se descartan. La actualización de los pesos por estadísticas de gradiente durante el entrenamiento llevó los pesos hasta $10^{23}$ (premisa (vii)), y en la red M, con techo y suavizado, no movió los residuos de continuidad y subió el término de datos (premisa (xiv)). La búsqueda bayesiana con Optuna costó cerca de una hora de GPU por ensayo y su objetivo fue casi insensible a los pesos (premisa (viii)). PCGrad, que no cambia los pesos sino la dirección del paso, tampoco movió los residuos de continuidad (premisa (xiv)). Los tres métodos actúan sobre el peso o la dirección de un término cuyo valor no podía bajar por condicionamiento (premisa (xv)), de modo que ninguno ataca la causa. Con el sistema escalado de las Ecs. 29 y 30 los términos ya son del mismo orden (Sección 4), y un peso igual para todos deja la función objetivo fija, que es lo que exige el método cuasi-Newton de la Sección 6.
+
+Los nodos de colocación de cada dispositivo no se muestrean de manera uniforme: la densidad es mayor en la unión y en los dos contactos. Sobre las redes finales de r05, el 10 % de los nodos situados a menos de $0.05$ de la unión metalúrgica $\hat{x}_{\text{j}}$, el punto donde $\tilde{N}_{\text{dop}}$ cambia de signo, concentra entre el 51 % y el 72 % del error cuadrático de los potenciales, porque allí los campos varían en una escala mucho menor que la longitud del dispositivo; la pendiente máxima de $\phi_n$ y $\phi_p$ en la base, cerca de 2000 frente a la media $s_K = 58.1$, está en esa capa. Los contactos ganan peso en esta revisión por dos razones: en ellos se evalúan los residuos de la Ec. 30, y en ellos la construcción de la Ec. 28 anula una de las dos corrientes, de modo que $\hat{\jmath}_n$ cerca de $\hat{x} = 1$ y $\hat{\jmath}_p$ cerca de $\hat{x} = 0$ pasan de su valor en el volumen a cero. Se asume que esa transición ocurre en una capa delgada junto al contacto; el protocolo mide la fracción del error de la red que cae en cada ventana. En cada etapa de voltaje, el lote del dispositivo $i$ es
+
+$$
+\mathcal{N}^{(i)} = W_{\text{j}}^{(i)} \cup W_{\text{c}} \cup \mathcal{U}_k^{(i)}, \qquad W_{\text{j}}^{(i)} = \bigl\{\hat{x}_m : |\hat{x}_m - \hat{x}_{\text{j}}^{(i)}| \le w_{\text{j}}\bigr\}, \qquad W_{\text{c}} = \bigl\{\hat{x}_m : \hat{x}_m < w_{\text{c}} \ \text{o} \ \hat{x}_m > 1 - w_{\text{c}}\bigr\},
+\tag{33}
+$$
+
+donde $\hat{x}_m$ son los nodos interiores de la malla de $\partial\text{PV}$ y $\mathcal{U}_k^{(i)}$ son $k$ nodos uniformes, sin reemplazo, del resto. Las ventanas toman todos sus nodos y el resto solo $k$, de modo que la densidad de colocación en las ventanas supera a la del volumen en el factor $(N-1)(1 - 2w_{\text{j}} - 2w_{\text{c}})/k$, con $N$ el número de nodos de la malla. Con este lote las medias de la Ec. 32 pesan más la unión y los contactos que una media uniforme sobre $[0,1]$; como los pesos son fijos, eso no desplaza ningún centro ni exige recalibrar nada. $w_{\text{j}}$, $w_{\text{c}}$ y $k$ se declaran en el protocolo.
+
+## 6. Pre-entrenamiento, Adam y optimizador de segundo orden
+
+El entrenamiento recorre las etapas de voltaje en continuación: en la etapa $j$ el voltaje es $V_j$ y la red se inicializa con la de la etapa $j-1$; la de la etapa $0$ parte del pre-entrenamiento. La red no recibe el voltaje como entrada (Ec. 3), de modo que la curva J-V se arma con una red por etapa. Según la premisa (v), L-BFGS desde un arranque lejano da pasos mínimos fuera de la cuenca. Por eso la receta tiene tres fases. La primera es un pre-entrenamiento con datos: en cada etapa se minimiza $\mathcal{L}_{\text{data}}$ de la Ec. 18, que ahora incluye las corrientes $\hat{\jmath}_n$ y $\hat{\jmath}_p$, con Adam, recorriendo todo el barrido de voltaje para que ninguna etapa arranque lejos de su solución; el resultado es $\theta_{\text{pre}}$, una red por etapa. La segunda y la tercera forman el entrenamiento final: en cada etapa, desde $\theta_{\text{pre}}$ de esa etapa, primero Adam (Ec. 19) y después L-BFGS (Ecs. 14 y 15), ambos sobre la misma pérdida $\mathcal{L}(\theta)$ de la Ec. 32, con pesos uno, el lote de la Ec. 33 y, para $\mathcal{L}_J$, el subconjunto $\mathcal{D}_J$ en su malla completa. Se pasa de Adam a L-BFGS cuando la mejora relativa de la pérdida en una ventana de pasos cae por debajo de un umbral $\tau_{\text{A}}$ que el protocolo declara. Adam, con momentos de primer y segundo orden corregidos por sesgo, tasa $\eta_k$ y constante $\epsilon_{\text{a}}$:
+
+$$
+\begin{aligned}
+\mathbf{g}_k &= \nabla_{\theta} \mathcal{L}(\theta_k), \qquad \mathbf{m}_{k+1} = \beta_1 \mathbf{m}_k + (1 - \beta_1)\,\mathbf{g}_k, \qquad \mathbf{v}_{k+1} = \beta_2 \mathbf{v}_k + (1 - \beta_2)\,\mathbf{g}_k^{2}, \\
+\theta_{k+1} &= \theta_k - \eta_k\,\frac{\mathbf{m}_{k+1} / (1 - \beta_1^{k+1})}{\sqrt{\mathbf{v}_{k+1} / (1 - \beta_2^{k+1})} + \epsilon_{\text{a}}}.
+\end{aligned}
+\tag{19}
+$$
+
+El optimizador de la tercera fase es L-BFGS, un método cuasi-Newton de memoria limitada: la actualización usa una aproximación $\mathbf{H}_k$ de la inversa del hessiano que satisface la condición secante con los últimos $m$ pares de pasos y diferencias de gradiente (Ecs. 14 y 15):
+
+$$
+\theta_{k+1} = \theta_k - a_k\,\mathbf{H}_k\,\nabla_{\theta} \mathcal{L}(\theta_k).
+\tag{14}
+$$
+
+$$
+\mathbf{H}_{k+1}\,\mathbf{y}_k = \mathbf{s}_k, \qquad \mathbf{s}_k = \theta_{k+1} - \theta_k, \qquad \mathbf{y}_k = \nabla_{\theta} \mathcal{L}(\theta_{k+1}) - \nabla_{\theta} \mathcal{L}(\theta_k).
+\tag{15}
+$$
+
+Se asume que la divergencia observada con L-BFGS en las primeras revisiones se debió al mal condicionamiento de la pérdida sin escalar, que el escalamiento de las Ecs. 29 y 30 corrige. Se compara siempre con SOAP, el precondicionador de segundo orden de ragan2026 para residuos cuyos gradientes compiten. Para una matriz de pesos $\mathbf{W} \in \mathbb{R}^{m \times n}$ con gradiente $\mathbf{G}_W$, mantiene las dos matrices de correlación (Ec. 16) y actualiza en su base propia con los momentos de Adam sesgo-corregidos $\hat{\mathbf{m}}'$ y $\hat{\mathbf{v}}'$ (Ec. 17), donde $\mathbf{Q}_L, \mathbf{Q}_R$ son las matrices de vectores propios de $\mathbf{P}_L, \mathbf{P}_R$:
+
+$$
+\mathbf{P}_L = \mathbb{E}\bigl[\mathbf{G}_W\mathbf{G}_W^{\top}\bigr] \in \mathbb{R}^{m \times m}, \qquad \mathbf{P}_R = \mathbb{E}\bigl[\mathbf{G}_W^{\top}\mathbf{G}_W\bigr] \in \mathbb{R}^{n \times n}.
+\tag{16}
+$$
+
+$$
+\mathbf{G}_W' = \mathbf{Q}_L^{\top}\,\mathbf{G}_W\,\mathbf{Q}_R, \qquad \Delta\mathbf{W} = -\eta\,\mathbf{Q}_L\,\frac{\hat{\mathbf{m}}'}{\sqrt{\hat{\mathbf{v}}' + \epsilon_{\text{s}}}}\,\mathbf{Q}_R^{\top}.
+\tag{17}
+$$
+
+Las Ecs. 14 y 15 suponen que el gradiente y la diferencia $\mathbf{y}_k$ se evalúan sobre la misma función objetivo en $\theta_k$ y $\theta_{k+1}$. Dentro de cada etapa, el lote de dispositivos y nodos queda fijo durante la fase de L-BFGS y los pesos de la Ec. 32 no cambian, de modo que la condición secante se satisface sobre un objetivo fijo; Adam no exige esa condición. El protocolo declara el acelerador, el tamaño del lote por etapa y la memoria que el régimen exige.
+
+En la red M todas las etapas usan la misma malla de voltaje, $V_j = 0.05\,j$ V, pero no todos los dispositivos la recorren completa: la curva del dispositivo $i$ tiene $n_V^{(i)}$ voltajes y termina donde la corriente cambia de signo. Por eso la etapa $j$ entrena solo con los dispositivos cuya curva llega a $V_j$, y el número de etapas es el de la curva más larga del entrenamiento (Ec. 27):
+
+$$
+\mathcal{D}_{\text{tr},j} = \bigl\{\, i \in \mathcal{D}_{\text{tr}} : n_V^{(i)} > j \,\bigr\}, \qquad j = 0, \dots, K - 1, \qquad K = \max_{i \in \mathcal{D}_{\text{tr}}} n_V^{(i)}, \qquad \text{PCE}^{(i)}(\theta) = \text{PCE}\Bigl(\bigl\{ J(V_j;\theta_j) \bigr\}_{j < n_V^{(i)}}\Bigr).
+\tag{27}
+$$
+
+Las medias de las Ecs. 18, 23 y 32 en la etapa $j$ se toman sobre $\mathcal{D}_{\text{tr},j}$, y la PCE de cada dispositivo se arma con la corriente de la Ec. 31 de las redes de sus propias etapas. El Si deja de entrenarse después de su etapa 11 a 15, y las etapas siguientes las aprenden solo los otros tres materiales. La red de la etapa $j$ inicializa la de la etapa $j+1$. Así el Si conserva la parte de la red que comparte con los demás materiales en las etapas de voltaje bajo, sin forzarlo hacia voltajes donde su curva ya terminó.
+
+La red M es un perceptrón multicapa con activación $\tanh$ y precisión doble, de ancho 256 y 5 capas ocultas, con una entrada de 12 componentes, como en r12. Esta revisión cambia solo su capa de salida, que pasa de 3 a 5 componentes: $(\hat{u}_{\phi}, \hat{u}_{\phi_n}, \hat{u}_{\phi_p})$ con la construcción de la Ec. 3 y $(\hat{u}_{jn}, \hat{u}_{jp})$ con la de la Ec. 28. Con $n_{\text{in}}$ entradas, ancho $w$, profundidad $d$ y $n_{\text{out}}$ salidas, el número de parámetros es $(n_{\text{in}}+1)w + (d-1)(w+1)w + (w+1)n_{\text{out}}$: con $n_{\text{in}} = 12$, $w = 256$, $d = 5$ y $n_{\text{out}} = 5$ son 267781, 514 más que los 267267 de r12. No se agranda más por el costo medido en r12: con ancho 320 y 5 capas ocultas, cada paso de Adam tomó 1.62 s en una T4. La receta es la de esta sección desde una inicialización aleatoria: $\theta_{\text{pre}}$ con la Ec. 18 en todas las etapas y después, en cada etapa, Adam y L-BFGS sobre la Ec. 32. La fase de Adam y la de L-BFGS pueden correr en kernels separados: la de L-BFGS parte, en cada etapa, de la red de esa etapa al final de Adam, con la misma pérdida, de modo que la premisa de una misma función objetivo en todas las fases se mantiene.
+
+## 7. Alcances y descartes
+
+No se usan la ponderación BRDR de chen2024 ni las variantes de Fourier, que en los resultados propios dieron 18.4 % a 19.18 % o divergieron. El término de datos forma parte de la pérdida en todas las fases del entrenamiento final, con el mismo peso; no se repite la fase de datos que, en los resultados propios, se apagaba antes de entrenar con la física. Se descartan, con la evidencia de las premisas (vii), (viii), (xiv) y (xv): la optimización bayesiana de los pesos con Optuna, la actualización de los pesos durante el entrenamiento por cociente de gradientes, la proyección de gradientes de PCGrad, el residuo relativo por nodo de r12 en cualquiera de sus variantes de divisor, las formas débiles por subintervalos y la supervisión con datos de las derivadas de los potenciales. También se descarta L-BFGS como único optimizador desde un arranque lejano (premisa (v)).
+
+Esta revisión no cambia el problema físico ni las entradas: las Ecs. 4 a 9 y 20, la normalización de las Ecs. 3 y 25 y la continuación por etapas de la Ec. 27 son las de r12. Cambian las incógnitas de la red, que suman las dos corrientes de la Ec. 28; la forma en que el sistema entra en la pérdida, que pasa a ser el sistema mixto escalado de las Ecs. 29 y 30 con pesos uno; y la corriente terminal, que pasa a ser la de la Ec. 31. La construcción de la Ec. 28 vale solo con contactos minoritarios bloqueantes, que es el caso de toda la base. El dominio es la base B restringida al origen dpvB2 (premisa (xiii)); quedan fuera los orígenes E1A, E1B y los dispositivos cancelados, la perovskita y el GaAs (premisa (xi)), los dispositivos con $\kappa > 0.15$ a $V = 0$ y una codificación categórica del material. Se retira la comparación de la red M con la red A en los dispositivos E1, porque los dispositivos E1 de la base restringida no son los de la red A. La comparación a evaluar en el protocolo es la red M con el sistema mixto en la base dpvB2, por material, frente a los diagnósticos de la red M con la formulación de r12 en esa misma base (premisa (xiv)).
+
+El grafo de esta propuesta sobre el cielo SOTA está en research-concept-entrenamiento-por-etapas-de-una-pinn-no-lineal-para-el-model-r13.graph.html.
+
+## Paper Guide Reference
+
+- guidance/paper-guide/wang2020-gradient-pathologies/wang2020-gradient-pathologies.md
+- guidance/paper-guide/ko2024-vs-pinn/ko2024-vs-pinn.md
+- guidance/paper-guide/chen2024-brdr-self-adaptive-weights/chen2024-brdr-self-adaptive-weights.md
+- guidance/paper-guide/pankaczy2026-stiff-pnp-benchmark-arxiv/pankaczy2026-stiff-pnp-benchmark-arxiv.md
+- guidance/paper-guide/ragan2026-pinn-drift-diffusion/ragan2026-pinn-drift-diffusion.md
+- guidance/paper-guide/mann2021-dpv/mann2021-dpv.md
+- guidance/reference-papers/zhang2025-bo-sa-pinns/zhang2025-bo-sa-pinns.md
+

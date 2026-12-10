@@ -1,0 +1,10 @@
+# LaTeX build outputs
+*.aux
+*.bbl
+*.blg
+*.log
+*.out
+*.toc
+*.synctex.gz
+# paper-writing local state (drafts, backups, metadata cache), as in paper/
+.paper-writing/
